@@ -22,23 +22,38 @@ pub struct Tokenized {
     data: Vec<*mut c_char>,
 }
 
+impl Tokenized {
+    fn len(&self) -> usize {
+        self.data.len() - 1 // excludes the null terminator
+    }
+}
+
 impl Drop for Tokenized {
     fn drop(&mut self) {
-        let len = self.data.len();
-        // last one is null
-        let all_strings = &mut self.data[..len - 1];
+        // Since each string in the vector is a raw, heap allocated array, we need to free them
+        // manually before dropping the vector, itself, to prevent a memory leak.
+        //
+        // To do this, we through each string and create an owned CString from each raw pointer, and
+        // then we let it go out of scope, which will free it due to RAII.
+        let token_count = self.len();
+        let all_strings = &mut self.data[..token_count];
         for i in all_strings {
             let _ = unsafe { CString::from_raw(*i) };
         }
     }
 }
 
+/// Tokenize the query.
+///
+/// The result must be freed with [`signal_tokenize_free`] when done.
 #[no_mangle]
 pub unsafe extern "C" fn signal_tokenize(query: *const c_char) -> *mut Tokenized {
     let query = unsafe { CStr::from_ptr(query) }
         .to_str()
         .expect("query was not utf-8");
 
+    // Map each token into a C string array.
+    // We use into_raw() on each C string so we get a pointer to raw C strings for FFI.
     let mut tokenizer: Vec<*mut c_char> = SignalTokenizer::new(query)
         .map(|t| {
             CString::new(t.1)
@@ -47,17 +62,36 @@ pub unsafe extern "C" fn signal_tokenize(query: *const c_char) -> *mut Tokenized
         })
         .collect();
 
+    // Add a null pointer to the end to signal the end of the array
+    // This is needed for JNA, for example, to make a string[]
     tokenizer.push(null_mut());
 
+    // This moves our Tokenized into the heap, and into_raw relinquishes control over it to the
+    // caller over FFI by returning a pointer to it.
     let boxed = Box::new(Tokenized { data: tokenizer });
     Box::into_raw(boxed)
 }
 
+/// Return a pointer to an array of tokens.
+///
+/// This array is terminated by a null pointer, but you can also use [`signal_tokenize_count`] to
+/// get the length.
 #[no_mangle]
 pub unsafe extern "C" fn signal_tokenize_from_ptr(tokenized: &mut Tokenized) -> *const *mut c_char {
+    // Since our vector is already a contiguous array of C string pointers, we just need to get a
+    // pointer to its contents.
     tokenized.data.as_ptr()
 }
 
+/// Return the number of tokens tokenized.
+#[no_mangle]
+pub unsafe extern "C" fn signal_tokenize_count(tokenized: &Tokenized) -> usize {
+    tokenized.len()
+}
+
+/// Free the tokenized data.
+///
+/// This must be a pointer returned by [`signal_tokenize`] OR a null pointer (no-op).
 #[no_mangle]
 pub unsafe extern "C" fn signal_tokenize_free(tokenized: *mut Tokenized) {
     if !tokenized.is_null() {
