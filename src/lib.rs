@@ -198,7 +198,29 @@ fn signal_fts5_tokenize_internal(
 }
 
 fn should_split_on(c: char) -> bool {
-    c == '.'
+    match c {
+        // Split on dots, as we want parts of an email or domain to be searchable independently
+        //
+        // For example:
+        // - "mail.site.net" can be split into: mail + site + net
+        // - "jane.doe"      can be split into: jane + doe
+        '.' => true,
+
+        // Split on apostrophes, as in French, this is used for writing subject-verb or article-noun
+        // pairs when the first word ends in a vowel and the second starts with one. We want to make
+        // sure that the second word can be searched independently.
+        //
+        // Note we want to split on both ' and ’ as they mean the same thing and may be used
+        // interchangeably.
+        //
+        // For example:
+        // - Je aime  -> "J’aime"  can be split into: j + aime
+        // - Tu aimes -> "T’aimes" can be split into: t + aimes
+        // - La année -> "L’année" can be split into: l + année
+        '’' | '\'' => true,
+
+        _ => false,
+    }
 }
 
 fn is_diacritic(x: char) -> bool {
@@ -281,6 +303,50 @@ mod tests {
     #[test]
     fn it_splits_on_dot() {
         let input = "a.b.c";
+        let mut tokens: Vec<(String, c_int, c_int)> = vec![];
+        signal_fts5_tokenize_internal(
+            &mut tokens as *mut _ as *mut c_void,
+            input.as_bytes().as_ptr() as *const c_char,
+            input.len() as i32,
+            token_callback,
+        )
+        .expect("tokenize internal should not fail");
+
+        assert_eq!(
+            tokens,
+            [("a", 0, 1), ("b", 2, 3), ("c", 4, 5),].map(|(s, start, end)| (
+                s.to_owned(),
+                start,
+                end
+            ))
+        );
+    }
+
+    #[test]
+    fn it_splits_on_apostrophe() {
+        let input = "a'b'c";
+        let mut tokens: Vec<(String, c_int, c_int)> = vec![];
+        signal_fts5_tokenize_internal(
+            &mut tokens as *mut _ as *mut c_void,
+            input.as_bytes().as_ptr() as *const c_char,
+            input.len() as i32,
+            token_callback,
+        )
+        .expect("tokenize internal should not fail");
+
+        assert_eq!(
+            tokens,
+            [("a", 0, 1), ("b", 2, 3), ("c", 4, 5),].map(|(s, start, end)| (
+                s.to_owned(),
+                start,
+                end
+            ))
+        );
+    }
+
+    #[test]
+    fn it_splits_on_apostrophes_alt() {
+        let input = "a’b’c";
         let mut tokens: Vec<(String, c_int, c_int)> = vec![];
         signal_fts5_tokenize_internal(
             &mut tokens as *mut _ as *mut c_void,
